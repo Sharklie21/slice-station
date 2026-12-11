@@ -13,47 +13,98 @@ function toast(msg){
 
 // Supabase stores accounts and orders; only the convenience cart stays in this browser.
 const config = window.SLICE_STATION_CONFIG || {};
-let supabaseClient = null;
-let supabaseInitPromise = null;
-function initializeSupabase(){
-  if(supabaseClient) return Promise.resolve(supabaseClient);
-  if(!config.supabaseUrl || !config.supabaseAnonKey){
-    return Promise.reject(new Error('Supabase is not configured. Add your project URL and publishable key to config.js.'));
+const supabaseUrl = (config.supabaseUrl || '').replace(/\/rest\/v1\/?$/, '').replace(/\/+$/, '');
+const supabaseKey = config.supabaseAnonKey || '';
+const SESSION_KEY = 'slice-station-auth-session-v1';
+let authSession = null;
+
+function assertSupabaseConfig(){
+  if(!supabaseUrl || !supabaseKey){
+    throw new Error('Supabase is not configured. Add your project URL and publishable key to config.js.');
   }
-  if(!supabaseInitPromise){
-    supabaseInitPromise = new Promise((resolve, reject) => {
-      const script = document.createElement('script');
-      const timeout = setTimeout(() => reject(new Error('Loading the Supabase client timed out. Check your connection and reload.')), 15000);
-      script.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js';
-      script.onload = () => {
-        clearTimeout(timeout);
-        if(!window.supabase?.createClient){
-          reject(new Error('The Supabase client loaded incorrectly. Reload the page and try again.'));
-          return;
-        }
-        try{
-          supabaseClient = window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey);
-          resolve(supabaseClient);
-        }catch(error){
-          reject(error);
-        }
-      };
-      script.onerror = () => {
-        clearTimeout(timeout);
-        reject(new Error('Could not load the Supabase client. Check your connection and reload.'));
-      };
-      document.head.appendChild(script);
-    });
-  }
-  return supabaseInitPromise;
 }
-async function getSupabaseOrShowError(){
-  try{ return await initializeSupabase(); }
-  catch(error){
-    console.error('Supabase initialization failed:', error);
-    showMsg('authMsg', 'error', error.message);
-    return null;
+
+async function supabaseRequest(path, {method='GET', body, token, prefer}={}){
+  assertSupabaseConfig();
+  const headers = {apikey:supabaseKey};
+  if(body !== undefined) headers['Content-Type'] = 'application/json';
+  if(token) headers.Authorization = `Bearer ${token}`;
+  if(prefer) headers.Prefer = prefer;
+
+  let response;
+  try{
+    response = await fetch(`${supabaseUrl}${path}`, {
+      method,
+      headers,
+      body:body === undefined ? undefined : JSON.stringify(body)
+    });
+  }catch(error){
+    throw new Error('Could not reach Supabase. Check your internet connection and project URL.');
   }
+
+  const text = await response.text();
+  let data = null;
+  if(text){
+    try{ data = JSON.parse(text); }
+    catch(error){ data = text; }
+  }
+  if(!response.ok){
+    const message = typeof data === 'string'
+      ? data
+      : data?.msg || data?.message || data?.error_description || data?.error;
+    throw new Error(message || `Supabase request failed (${response.status}).`);
+  }
+  return data;
+}
+
+function saveAuthSession(data){
+  if(!data?.access_token || !data?.refresh_token || !data.user){
+    throw new Error('Supabase returned an incomplete login session.');
+  }
+  authSession = {
+    access_token:data.access_token,
+    refresh_token:data.refresh_token,
+    expires_at:data.expires_at || Math.floor(Date.now() / 1000) + (data.expires_in || 3600),
+    user:data.user
+  };
+  try{ localStorage.setItem(SESSION_KEY, JSON.stringify(authSession)); }
+  catch(error){ throw new Error('Could not save your login session in this browser.'); }
+  return authSession;
+}
+
+function clearAuthSession(){
+  authSession = null;
+  localStorage.removeItem(SESSION_KEY);
+}
+
+async function getAuthSession(){
+  if(!authSession){
+    try{
+      const saved = localStorage.getItem(SESSION_KEY);
+      authSession = saved ? JSON.parse(saved) : null;
+    }catch(error){
+      throw new Error('Could not read the saved login session from this browser.');
+    }
+  }
+  if(!authSession) return null;
+  if(authSession.expires_at > Math.floor(Date.now() / 1000) + 60) return authSession;
+
+  try{
+    const refreshed = await supabaseRequest('/auth/v1/token?grant_type=refresh_token', {
+      method:'POST',
+      body:{refresh_token:authSession.refresh_token}
+    });
+    return saveAuthSession(refreshed);
+  }catch(error){
+    clearAuthSession();
+    throw new Error('Your saved session expired. Please log in again.');
+  }
+}
+
+async function authorizedRequest(path, options={}){
+  const session = await getAuthSession();
+  if(!session) throw new Error('Your session expired. Please log in again.');
+  return supabaseRequest(path, {...options, token:session.access_token});
 }
 const cartKey = userId => `slice-cart-${userId}`;
 function loadCart(userId){
@@ -84,8 +135,7 @@ function mapOrder(row){
 }
 
 async function loadOrders(){
-  const {data, error} = await supabaseClient.from('orders').select('*').order('created_at', {ascending:false});
-  if(error) throw error;
+  const data = await authorizedRequest('/rest/v1/orders?select=*&order=created_at.desc');
   state.orders = data.map(mapOrder);
 }
 
@@ -353,7 +403,12 @@ $('checkoutForm').addEventListener('submit', async e => {
   if(errs.length){ showMsg('checkoutMsg', 'error', 'Fix the following to place your order:', errs); window.scrollTo(0, 0); return; }
 
   const subtotal = cartSubtotal();
-  const {data, error} = await supabaseClient.from('orders').insert({
+  let data;
+  try{
+    data = await authorizedRequest('/rest/v1/orders?select=*', {
+      method:'POST',
+      prefer:'return=representation',
+      body:{
     user_id: state.user.id,
     items: state.cart.map(l => ({name:menuById(l.pizzaId).name, desc:lineDescription(l), qty:l.qty, total:lineTotal(l)})),
     subtotal,
@@ -364,13 +419,14 @@ $('checkoutForm').addEventListener('submit', async e => {
     address,
     notes,
     payment: PAYMENTS[pay]
-  }).select('*').single();
-  if(error){
+      }
+    });
+  }catch(error){
     showMsg('checkoutMsg', 'error', 'Your order could not be saved. Please try again.');
     console.error('Order save failed:', error);
     return;
   }
-  const order = mapOrder(data);
+  const order = mapOrder(data[0]);
   state.orders.unshift(order);
   state.cart = []; await saveCart();
   state.lastOrderId = order.id;
@@ -497,55 +553,58 @@ $('regForm').addEventListener('submit', async e => {
   if(pass && pass !== pass2) errs.push('Passwords do not match.');
   if(errs.length){ showMsg('authMsg', 'error', 'Fix the following to create your account:', errs); return; }
 
-  const client = await getSupabaseOrShowError();
-  if(!client) return;
-  const {data, error} = await client.auth.signUp({
-    email,
-    password:pass,
-    options:{data:{full_name:name}}
-  });
-  if(error){
+  try{
+    const data = await supabaseRequest('/auth/v1/signup', {
+      method:'POST',
+      body:{email, password:pass, data:{full_name:name}}
+    });
+    $('regForm').reset();
+    if(data.access_token){
+      saveAuthSession(data);
+      try{ await enterApp(data.user); }
+      catch(error){
+        console.error('Could not load the new account:', error);
+        showMsg('authMsg', 'error', 'Your account was created, but its profile could not be loaded. Please log in again.');
+      }
+      return;
+    }
+    authTab('login'); $('lEmail').value = email;
+    showMsg('authMsg', 'success', 'Account created. Check your email to confirm it, then log in.');
+  }catch(error){
     console.error('Account registration failed:', error);
     showMsg('authMsg', 'error', error.message);
-    return;
   }
-  $('regForm').reset();
-  if(data.session){
-    try{ await enterApp(data.session.user); }
-    catch(err){
-      console.error('Could not load the new account:', err);
-      showMsg('authMsg', 'error', 'Your account was created, but its profile could not be loaded. Please log in again.');
-    }
-    return;
-  }
-  authTab('login'); $('lEmail').value = email;
-  showMsg('authMsg', 'success', 'Account created. Check your email to confirm it, then log in.');
 });
 
 $('loginForm').addEventListener('submit', async e => {
   e.preventDefault();
   const email = $('lEmail').value.trim().toLowerCase(), pass = $('lPass').value;
   if(!email || !pass){ showMsg('authMsg', 'error', 'Enter your email and password.'); return; }
-  const client = await getSupabaseOrShowError();
-  if(!client) return;
-  const {data, error} = await client.auth.signInWithPassword({email, password:pass});
-  if(error){
+  try{
+    const data = await supabaseRequest('/auth/v1/token?grant_type=password', {
+      method:'POST',
+      body:{email, password:pass}
+    });
+    saveAuthSession(data);
+    $('loginForm').reset();
+    try{ await enterApp(data.user); }
+    catch(error){
+      console.error('Could not load the signed-in account:', error);
+      showMsg('authMsg', 'error', 'Could not load your account data. Check the Supabase schema setup and try again.');
+    }
+  }catch(error){
     showMsg('authMsg', 'error', error.message);
-    return;
-  }
-  $('loginForm').reset();
-  try{ await enterApp(data.user); }
-  catch(err){
-    console.error('Could not load the signed-in account:', err);
-    showMsg('authMsg', 'error', 'Could not load your account data. Check the Supabase schema setup and try again.');
   }
 });
 
 $('btnLogout').onclick = async () => {
-  const {error} = await supabaseClient.auth.signOut();
-  if(error){
+  try{
+    const session = await getAuthSession();
+    if(session) await supabaseRequest('/auth/v1/logout', {method:'POST', token:session.access_token});
+    clearAuthSession();
+  }catch(error){
     console.error('Logout failed:', error);
-    toast('Could not log out. Please try again.');
+    toast(error.message);
     return;
   }
   state.user = null; state.cart = [];
@@ -554,11 +613,12 @@ $('btnLogout').onclick = async () => {
 };
 
 async function enterApp(u){
-  const {data:profile, error:profileError} = await supabaseClient
-    .from('profiles').select('id,email,full_name,created_at').eq('id', u.id).single();
-  if(profileError) throw profileError;
-  const {data:isAdmin, error:adminError} = await supabaseClient.rpc('is_admin');
-  if(adminError) throw adminError;
+  const profiles = await authorizedRequest(
+    `/rest/v1/profiles?select=id,email,full_name,created_at&id=eq.${encodeURIComponent(u.id)}`
+  );
+  const profile = profiles[0];
+  if(!profile) throw new Error('Your account profile was not found. Run the Supabase schema setup and try again.');
+  const isAdmin = await authorizedRequest('/rest/v1/rpc/is_admin', {method:'POST', body:{}});
   state.user = {
     id:profile.id,
     name:profile.full_name,
@@ -569,10 +629,7 @@ async function enterApp(u){
   state.cart = loadCart(profile.id);
   await loadOrders();
   if(isAdmin){
-    const {data:users, error:usersError} = await supabaseClient
-      .from('profiles').select('id,email,full_name,created_at').order('created_at');
-    if(usersError) throw usersError;
-    state.users = users;
+    state.users = await authorizedRequest('/rest/v1/profiles?select=id,email,full_name,created_at&order=created_at.asc');
   }else{
     state.users = [];
   }
@@ -585,27 +642,13 @@ async function enterApp(u){
 (async function init(){
   $('authView').hidden = false;
   try{
-    await initializeSupabase();
+    assertSupabaseConfig();
+    const session = await getAuthSession();
+    if(session) await enterApp(session.user);
+    else authTab('login');
   }catch(error){
     authTab('login');
-    console.error('Supabase initialization failed:', error);
+    console.error('Could not initialize Slice Station:', error);
     showMsg('authMsg', 'error', error.message);
-    return;
-  }
-  const {data, error} = await supabaseClient.auth.getSession();
-  if(error){
-    authTab('login');
-    showMsg('authMsg', 'error', 'Could not reach Supabase. Check your connection and reload.');
-    console.error('Supabase session check failed:', error);
-    return;
-  }
-  if(data.session){
-    try{ await enterApp(data.session.user); }
-    catch(err){
-      console.error('Could not restore the signed-in account:', err);
-      showMsg('authMsg', 'error', 'Could not load your account data. Check the Supabase schema setup and log in again.');
-    }
-  }else{
-    authTab('login');
   }
 })();
