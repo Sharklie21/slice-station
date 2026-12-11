@@ -1,7 +1,4 @@
-/* Slice Station — Pizza Ordering App (DCIT 26 Final Project prototype)
-   Working module: User Registration (+ login, logout, profile)
-   Also working: menu, pizza customizer, cart, checkout, order history
-   Storage: browser storage (Claude artifact storage when available, otherwise localStorage) */
+/* Slice Station — Pizza Ordering App */
 
 // ======================= Helpers =======================
 const $ = id => document.getElementById(id);
@@ -14,29 +11,45 @@ function toast(msg){
   clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2200);
 }
 
-// ======================= Storage =======================
-const KEYS = {
-  users: 'slice-users-v1',
-  orders: 'slice-orders-v1',
-  session: 'slice-session-v1',
-  cart: id => 'slice-cart-' + id
-};
-const store = {
-  async load(key){
-    try{ if(window.storage){ const r = await window.storage.get(key); return JSON.parse(r.value); } }
-    catch(e){ return null; }
-    try{ const v = localStorage.getItem(key); return v ? JSON.parse(v) : null; }catch(e){ return null; }
-  },
-  async save(key, data){
-    const s = JSON.stringify(data);
-    try{ if(window.storage){ await window.storage.set(key, s); return; } }catch(e){}
-    try{ localStorage.setItem(key, s); }catch(e){}
-  },
-  async remove(key){
-    try{ if(window.storage){ await window.storage.delete(key); return; } }catch(e){}
-    try{ localStorage.removeItem(key); }catch(e){}
-  }
-};
+// Supabase stores accounts and orders; only the convenience cart stays in this browser.
+const config = window.SLICE_STATION_CONFIG || {};
+const supabaseReady = Boolean(config.supabaseUrl && config.supabaseAnonKey && window.supabase);
+const supabase = supabaseReady
+  ? window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey)
+  : null;
+const cartKey = userId => `slice-cart-${userId}`;
+function loadCart(userId){
+  try{ return JSON.parse(localStorage.getItem(cartKey(userId)) || '[]'); }
+  catch(error){ return []; }
+}
+function saveCartData(userId, cart){
+  try{ localStorage.setItem(cartKey(userId), JSON.stringify(cart)); }
+  catch(error){ throw new Error('Could not save your cart in this browser.'); }
+}
+
+function mapOrder(row){
+  return {
+    id: row.id,
+    number: 'SS-' + String(row.order_number).padStart(4, '0'),
+    userId: row.user_id,
+    placedAt: Date.parse(row.created_at),
+    items: row.items,
+    subtotal: Number(row.subtotal),
+    fee: Number(row.delivery_fee),
+    total: Number(row.total),
+    name: row.customer_name,
+    phone: row.phone,
+    address: row.address,
+    notes: row.notes,
+    payment: row.payment
+  };
+}
+
+async function loadOrders(){
+  const {data, error} = await supabase.from('orders').select('*').order('created_at', {ascending:false});
+  if(error) throw error;
+  state.orders = data.map(mapOrder);
+}
 
 // ======================= Menu data =======================
 const DELIVERY_FEE = 49;
@@ -130,7 +143,7 @@ function lineDescription(line){
 // ======================= App state =======================
 const state = { user:null, users:[], orders:[], cart:[], filter:'All', custom:null, lastOrderId:null };
 
-async function saveCart(){ await store.save(KEYS.cart(state.user.id), state.cart); renderCartCount(); }
+async function saveCart(){ saveCartData(state.user.id, state.cart); renderCartCount(); }
 function renderCartCount(){ $('cartCount').textContent = cartCount(); }
 
 // ======================= Navigation =======================
@@ -301,17 +314,26 @@ $('checkoutForm').addEventListener('submit', async e => {
   if(!state.cart.length) errs.push('Your cart is empty. Add a pizza first.');
   if(errs.length){ showMsg('checkoutMsg', 'error', 'Fix the following to place your order:', errs); window.scrollTo(0, 0); return; }
 
-  const order = {
-    id: uid(),
-    number: 'SS-' + String(state.orders.length + 1).padStart(4, '0'),
-    userId: state.user.id,
-    placedAt: Date.now(),
+  const subtotal = cartSubtotal();
+  const {data, error} = await supabase.from('orders').insert({
+    user_id: state.user.id,
     items: state.cart.map(l => ({name:menuById(l.pizzaId).name, desc:lineDescription(l), qty:l.qty, total:lineTotal(l)})),
-    subtotal: cartSubtotal(), fee: DELIVERY_FEE, total: cartSubtotal() + DELIVERY_FEE,
-    name, phone, address, notes, payment: PAYMENTS[pay]
-  };
-  state.orders.push(order);
-  await store.save(KEYS.orders, state.orders);
+    subtotal,
+    delivery_fee: DELIVERY_FEE,
+    total: subtotal + DELIVERY_FEE,
+    customer_name: name,
+    phone,
+    address,
+    notes,
+    payment: PAYMENTS[pay]
+  }).select('*').single();
+  if(error){
+    showMsg('checkoutMsg', 'error', 'Your order could not be saved. Please try again.');
+    console.error('Order save failed:', error);
+    return;
+  }
+  const order = mapOrder(data);
+  state.orders.unshift(order);
   state.cart = []; await saveCart();
   state.lastOrderId = order.id;
   $('checkoutForm').reset(); $('cName').value = '';
@@ -371,7 +393,7 @@ function renderOrders(){
 function renderAdmin(){
   const orders = [...state.orders].sort((a, b) => b.placedAt - a.placedAt);
   const revenue = orders.reduce((a, o) => a + o.total, 0);
-  const customers = state.users.filter(u => u.role !== 'admin');
+  const customers = state.users.filter(u => u.id !== state.user.id);
   $('adminStats').innerHTML = `
     <div class="stat"><b>${orders.length}</b><span>Orders placed</span></div>
     <div class="stat"><b>${peso(revenue)}</b><span>Total sales</span></div>
@@ -388,8 +410,8 @@ function renderAdmin(){
     </article>`;
   }).join('') : '<div class="panel empty"><p>No orders have been placed yet.</p></div>';
   $('adminUsers').innerHTML = state.users.map(u => `<div class="urow">
-    <span>${esc(u.name)}${u.role === 'admin' ? '<span class="role">Admin</span>' : ''}</span>
-    <span class="muted">${esc(u.email)} · joined ${new Date(u.createdAt).toLocaleDateString()}</span></div>`).join('');
+    <span>${esc(u.full_name)}</span>
+    <span class="muted">${esc(u.email)} · joined ${new Date(u.created_at).toLocaleDateString()}</span></div>`).join('');
 }
 
 // ======================= Screen: Profile =======================
@@ -403,18 +425,7 @@ function renderProfile(){
     <dt>Orders placed</dt><dd>${n}</dd>`;
 }
 
-// ======================= Accounts: registration, login, logout =======================
-const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
-const unb64 = str => Uint8Array.from(atob(str), c => c.charCodeAt(0));
-
-// Passwords are never stored. Only a random salt and a PBKDF2-SHA256 hash (150,000 rounds) are saved.
-async function hashPassword(password, saltB64){
-  const salt = saltB64 ? unb64(saltB64) : crypto.getRandomValues(new Uint8Array(16));
-  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits({name:'PBKDF2', salt, iterations:150000, hash:'SHA-256'}, key, 256);
-  return {salt:b64(salt), hash:b64(bits)};
-}
-
+// ======================= Accounts: Supabase Auth =======================
 function showMsg(targetId, type, text, list){
   $(targetId).innerHTML = `<div class="msg ${type}">${esc(text)}${list && list.length ? '<ul>' + list.map(x => `<li>${esc(x)}</li>`).join('') + '</ul>' : ''}</div>`;
 }
@@ -448,59 +459,111 @@ $('regForm').addEventListener('submit', async e => {
   if(pass && pass !== pass2) errs.push('Passwords do not match.');
   if(errs.length){ showMsg('authMsg', 'error', 'Fix the following to create your account:', errs); return; }
 
-  if(state.users.some(u => u.email === email)){
-    showMsg('authMsg', 'error', 'An account with that email already exists. Log in instead.'); return;
+  if(!supabaseReady){
+    showMsg('authMsg', 'error', 'Connect Supabase first by adding your project URL and publishable key to config.js.');
+    return;
   }
-  try{
-    const {salt, hash} = await hashPassword(pass);
-    state.users.push({id:uid(), name, email, salt, hash, createdAt:Date.now()});
-    await store.save(KEYS.users, state.users);
-  }catch(err){
-    showMsg('authMsg', 'error', 'Could not create the account. Open this page in an up-to-date Chrome or Edge and try again.'); return;
+  const {data, error} = await supabase.auth.signUp({
+    email,
+    password:pass,
+    options:{data:{full_name:name}}
+  });
+  if(error){
+    console.error('Account registration failed:', error);
+    showMsg('authMsg', 'error', error.message);
+    return;
   }
-  $('regForm').reset(); authTab('login'); $('lEmail').value = email;
-  showMsg('authMsg', 'success', 'Account created. Log in with your email and password.');
+  $('regForm').reset();
+  if(data.session){
+    try{ await enterApp(data.session.user); }
+    catch(err){
+      console.error('Could not load the new account:', err);
+      showMsg('authMsg', 'error', 'Your account was created, but its profile could not be loaded. Please log in again.');
+    }
+    return;
+  }
+  authTab('login'); $('lEmail').value = email;
+  showMsg('authMsg', 'success', 'Account created. Check your email to confirm it, then log in.');
 });
 
 $('loginForm').addEventListener('submit', async e => {
   e.preventDefault();
   const email = $('lEmail').value.trim().toLowerCase(), pass = $('lPass').value;
   if(!email || !pass){ showMsg('authMsg', 'error', 'Enter your email and password.'); return; }
-  const u = state.users.find(x => x.email === email);
-  let ok = false;
-  try{ if(u){ const {hash} = await hashPassword(pass, u.salt); ok = hash === u.hash; } }catch(err){}
-  if(!ok){ showMsg('authMsg', 'error', 'Email or password is incorrect.'); return; }
+  if(!supabaseReady){
+    showMsg('authMsg', 'error', 'Connect Supabase first by adding your project URL and publishable key to config.js.');
+    return;
+  }
+  const {data, error} = await supabase.auth.signInWithPassword({email, password:pass});
+  if(error){
+    showMsg('authMsg', 'error', error.message);
+    return;
+  }
   $('loginForm').reset();
-  await store.save(KEYS.session, {userId:u.id});
-  await enterApp(u);
+  try{ await enterApp(data.user); }
+  catch(err){
+    console.error('Could not load the signed-in account:', err);
+    showMsg('authMsg', 'error', 'Could not load your account data. Check the Supabase schema setup and try again.');
+  }
 });
 
 $('btnLogout').onclick = async () => {
-  await store.remove(KEYS.session);
+  const {error} = await supabase.auth.signOut();
+  if(error){
+    console.error('Logout failed:', error);
+    toast('Could not log out. Please try again.');
+    return;
+  }
   state.user = null; state.cart = [];
   $('app').hidden = true; $('authView').hidden = false;
   authTab('login'); showMsg('authMsg', 'success', 'You have logged out.');
 };
 
 async function enterApp(u){
-  state.user = u;
-  state.cart = (await store.load(KEYS.cart(u.id))) || [];
+  const {data:profile, error:profileError} = await supabase
+    .from('profiles').select('id,email,full_name,created_at').eq('id', u.id).single();
+  if(profileError) throw profileError;
+  const {data:isAdmin, error:adminError} = await supabase.rpc('is_admin');
+  if(adminError) throw adminError;
+  state.user = {
+    id:profile.id,
+    name:profile.full_name,
+    email:profile.email,
+    createdAt:profile.created_at,
+    role:isAdmin ? 'admin' : 'customer'
+  };
+  state.cart = loadCart(profile.id);
+  await loadOrders();
+  if(isAdmin){
+    const {data:users, error:usersError} = await supabase
+      .from('profiles').select('id,email,full_name,created_at').order('created_at');
+    if(usersError) throw usersError;
+    state.users = users;
+  }else{
+    state.users = [];
+  }
   $('authView').hidden = true; $('app').hidden = false;
-  $('navAdmin').hidden = u.role !== 'admin';
+  $('navAdmin').hidden = !isAdmin;
   renderCartCount(); go('menu');
 }
 
 // ======================= Start =======================
 (async function init(){
-  state.users = (await store.load(KEYS.users)) || [];
-  // Built-in admin account. Only the salt and PBKDF2 hash are stored here, never the password itself.
-  if(!state.users.some(u => u.email === 'sharklie123@gmail.com')){
-    state.users.push({id:'admin-001', name:'Administrator', email:'sharklie123@gmail.com', role:'admin',
-      salt:'PHGLqnAEFJiF1ft1koM1Dw==', hash:'xlrlcHBaET3IQsgDvr9nusavIPkYnlVDQyMnbW5o3fk=', createdAt:Date.now()});
-    await store.save(KEYS.users, state.users);
+  $('authView').hidden = false;
+  if(!supabaseReady){
+    authTab('login');
+    showMsg('authMsg', 'error', 'Supabase is not configured. Add your project URL and publishable key to config.js.');
+    return;
   }
-  state.orders = (await store.load(KEYS.orders)) || [];
-  const sess = await store.load(KEYS.session);
-  const u = sess && state.users.find(x => x.id === sess.userId);
-  if(u) await enterApp(u); else { $('authView').hidden = false; authTab('login'); }
+  const {data, error} = await supabase.auth.getSession();
+  if(error) throw error;
+  if(data.session){
+    try{ await enterApp(data.session.user); }
+    catch(err){
+      console.error('Could not restore the signed-in account:', err);
+      showMsg('authMsg', 'error', 'Could not load your account data. Check the Supabase schema setup and log in again.');
+    }
+  }else{
+    authTab('login');
+  }
 })();
