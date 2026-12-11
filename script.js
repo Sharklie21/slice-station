@@ -24,7 +24,7 @@ function initializeSupabase(){
     supabaseInitPromise = new Promise((resolve, reject) => {
       const script = document.createElement('script');
       const timeout = setTimeout(() => reject(new Error('Loading the Supabase client timed out. Check your connection and reload.')), 15000);
-      script.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2';
+      script.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js';
       script.onload = () => {
         clearTimeout(timeout);
         if(!window.supabase?.createClient){
