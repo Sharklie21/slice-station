@@ -13,10 +13,10 @@ function toast(msg){
 
 // Supabase stores accounts and orders; only the convenience cart stays in this browser.
 const config = window.SLICE_STATION_CONFIG || {};
-let supabase = null;
+let supabaseClient = null;
 let supabaseInitPromise = null;
 function initializeSupabase(){
-  if(supabase) return Promise.resolve(supabase);
+  if(supabaseClient) return Promise.resolve(supabaseClient);
   if(!config.supabaseUrl || !config.supabaseAnonKey){
     return Promise.reject(new Error('Supabase is not configured. Add your project URL and publishable key to config.js.'));
   }
@@ -32,8 +32,8 @@ function initializeSupabase(){
           return;
         }
         try{
-          supabase = window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey);
-          resolve(supabase);
+          supabaseClient = window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey);
+          resolve(supabaseClient);
         }catch(error){
           reject(error);
         }
@@ -84,7 +84,7 @@ function mapOrder(row){
 }
 
 async function loadOrders(){
-  const {data, error} = await supabase.from('orders').select('*').order('created_at', {ascending:false});
+  const {data, error} = await supabaseClient.from('orders').select('*').order('created_at', {ascending:false});
   if(error) throw error;
   state.orders = data.map(mapOrder);
 }
@@ -353,7 +353,7 @@ $('checkoutForm').addEventListener('submit', async e => {
   if(errs.length){ showMsg('checkoutMsg', 'error', 'Fix the following to place your order:', errs); window.scrollTo(0, 0); return; }
 
   const subtotal = cartSubtotal();
-  const {data, error} = await supabase.from('orders').insert({
+  const {data, error} = await supabaseClient.from('orders').insert({
     user_id: state.user.id,
     items: state.cart.map(l => ({name:menuById(l.pizzaId).name, desc:lineDescription(l), qty:l.qty, total:lineTotal(l)})),
     subtotal,
@@ -542,7 +542,7 @@ $('loginForm').addEventListener('submit', async e => {
 });
 
 $('btnLogout').onclick = async () => {
-  const {error} = await supabase.auth.signOut();
+  const {error} = await supabaseClient.auth.signOut();
   if(error){
     console.error('Logout failed:', error);
     toast('Could not log out. Please try again.');
@@ -554,10 +554,10 @@ $('btnLogout').onclick = async () => {
 };
 
 async function enterApp(u){
-  const {data:profile, error:profileError} = await supabase
+  const {data:profile, error:profileError} = await supabaseClient
     .from('profiles').select('id,email,full_name,created_at').eq('id', u.id).single();
   if(profileError) throw profileError;
-  const {data:isAdmin, error:adminError} = await supabase.rpc('is_admin');
+  const {data:isAdmin, error:adminError} = await supabaseClient.rpc('is_admin');
   if(adminError) throw adminError;
   state.user = {
     id:profile.id,
@@ -569,7 +569,7 @@ async function enterApp(u){
   state.cart = loadCart(profile.id);
   await loadOrders();
   if(isAdmin){
-    const {data:users, error:usersError} = await supabase
+    const {data:users, error:usersError} = await supabaseClient
       .from('profiles').select('id,email,full_name,created_at').order('created_at');
     if(usersError) throw usersError;
     state.users = users;
@@ -592,7 +592,7 @@ async function enterApp(u){
     showMsg('authMsg', 'error', error.message);
     return;
   }
-  const {data, error} = await supabase.auth.getSession();
+  const {data, error} = await supabaseClient.auth.getSession();
   if(error){
     authTab('login');
     showMsg('authMsg', 'error', 'Could not reach Supabase. Check your connection and reload.');
