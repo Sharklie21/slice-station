@@ -9,7 +9,7 @@
 <body>
 
 <!-- ============ ACCOUNT SCREEN: log in / create account (working module) ============ -->
-<section class="auth" id="authView" hidden>
+<section class="auth" id="authView">
   <div class="authcard">
     <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Slice Station</div>
     <p class="tagline">Hand-built pizza, delivered hot. Log in to start your order.</p>
@@ -19,7 +19,8 @@
       <button type="button" role="tab" id="tabRegister" aria-selected="false">Create account</button>
     </div>
 
-    <div id="authMsg" role="alert"></div>
+    <div id="authMsg" role="alert"><div class="msg">Loading Slice Station...</div></div>
+    <noscript><div class="msg error">Please enable JavaScript and reload to use Slice Station.</div></noscript>
 
     <form id="loginForm" novalidate>
       <div class="field"><label for="lEmail">Email</label>
