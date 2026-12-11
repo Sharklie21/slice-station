@@ -13,10 +13,48 @@ function toast(msg){
 
 // Supabase stores accounts and orders; only the convenience cart stays in this browser.
 const config = window.SLICE_STATION_CONFIG || {};
-const supabaseReady = Boolean(config.supabaseUrl && config.supabaseAnonKey && window.supabase);
-const supabase = supabaseReady
-  ? window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey)
-  : null;
+let supabase = null;
+let supabaseInitPromise = null;
+function initializeSupabase(){
+  if(supabase) return Promise.resolve(supabase);
+  if(!config.supabaseUrl || !config.supabaseAnonKey){
+    return Promise.reject(new Error('Supabase is not configured. Add your project URL and publishable key to config.js.'));
+  }
+  if(!supabaseInitPromise){
+    supabaseInitPromise = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      const timeout = setTimeout(() => reject(new Error('Loading the Supabase client timed out. Check your connection and reload.')), 15000);
+      script.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2';
+      script.onload = () => {
+        clearTimeout(timeout);
+        if(!window.supabase?.createClient){
+          reject(new Error('The Supabase client loaded incorrectly. Reload the page and try again.'));
+          return;
+        }
+        try{
+          supabase = window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey);
+          resolve(supabase);
+        }catch(error){
+          reject(error);
+        }
+      };
+      script.onerror = () => {
+        clearTimeout(timeout);
+        reject(new Error('Could not load the Supabase client. Check your connection and reload.'));
+      };
+      document.head.appendChild(script);
+    });
+  }
+  return supabaseInitPromise;
+}
+async function getSupabaseOrShowError(){
+  try{ return await initializeSupabase(); }
+  catch(error){
+    console.error('Supabase initialization failed:', error);
+    showMsg('authMsg', 'error', error.message);
+    return null;
+  }
+}
 const cartKey = userId => `slice-cart-${userId}`;
 function loadCart(userId){
   try{ return JSON.parse(localStorage.getItem(cartKey(userId)) || '[]'); }
@@ -459,11 +497,9 @@ $('regForm').addEventListener('submit', async e => {
   if(pass && pass !== pass2) errs.push('Passwords do not match.');
   if(errs.length){ showMsg('authMsg', 'error', 'Fix the following to create your account:', errs); return; }
 
-  if(!supabaseReady){
-    showMsg('authMsg', 'error', 'Connect Supabase first by adding your project URL and publishable key to config.js.');
-    return;
-  }
-  const {data, error} = await supabase.auth.signUp({
+  const client = await getSupabaseOrShowError();
+  if(!client) return;
+  const {data, error} = await client.auth.signUp({
     email,
     password:pass,
     options:{data:{full_name:name}}
@@ -490,11 +526,9 @@ $('loginForm').addEventListener('submit', async e => {
   e.preventDefault();
   const email = $('lEmail').value.trim().toLowerCase(), pass = $('lPass').value;
   if(!email || !pass){ showMsg('authMsg', 'error', 'Enter your email and password.'); return; }
-  if(!supabaseReady){
-    showMsg('authMsg', 'error', 'Connect Supabase first by adding your project URL and publishable key to config.js.');
-    return;
-  }
-  const {data, error} = await supabase.auth.signInWithPassword({email, password:pass});
+  const client = await getSupabaseOrShowError();
+  if(!client) return;
+  const {data, error} = await client.auth.signInWithPassword({email, password:pass});
   if(error){
     showMsg('authMsg', 'error', error.message);
     return;
@@ -550,13 +584,21 @@ async function enterApp(u){
 // ======================= Start =======================
 (async function init(){
   $('authView').hidden = false;
-  if(!supabaseReady){
+  try{
+    await initializeSupabase();
+  }catch(error){
     authTab('login');
-    showMsg('authMsg', 'error', 'Supabase is not configured. Add your project URL and publishable key to config.js.');
+    console.error('Supabase initialization failed:', error);
+    showMsg('authMsg', 'error', error.message);
     return;
   }
   const {data, error} = await supabase.auth.getSession();
-  if(error) throw error;
+  if(error){
+    authTab('login');
+    showMsg('authMsg', 'error', 'Could not reach Supabase. Check your connection and reload.');
+    console.error('Supabase session check failed:', error);
+    return;
+  }
   if(data.session){
     try{ await enterApp(data.session.user); }
     catch(err){
