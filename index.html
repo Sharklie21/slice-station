@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Slice Station — Pizza Ordering</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ============ ACCOUNT SCREEN: log in / create account (working module) ============ -->
+<section class="auth" id="authView" hidden>
+  <div class="authcard">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Slice Station</div>
+    <p class="tagline">Hand-built pizza, delivered hot. Log in to start your order.</p>
+
+    <div class="tabs" role="tablist">
+      <button type="button" role="tab" id="tabLogin" aria-selected="true">Log in</button>
+      <button type="button" role="tab" id="tabRegister" aria-selected="false">Create account</button>
+    </div>
+
+    <div id="authMsg" role="alert"></div>
+
+    <form id="loginForm" novalidate>
+      <div class="field"><label for="lEmail">Email</label>
+        <input id="lEmail" type="email" autocomplete="username"></div>
+      <div class="field"><label for="lPass">Password</label>
+        <input id="lPass" type="password" autocomplete="current-password"></div>
+      <button class="btn primary block" type="submit">Log in</button>
+    </form>
+
+    <form id="regForm" novalidate hidden>
+      <div class="field"><label for="rName">Full name</label>
+        <input id="rName" autocomplete="name"></div>
+      <div class="field"><label for="rEmail">Email</label>
+        <input id="rEmail" type="email" autocomplete="username"></div>
+      <div class="field"><label for="rPass">Password</label>
+        <input id="rPass" type="password" autocomplete="new-password">
+        <div class="hint">At least 8 characters with an uppercase letter, a lowercase letter, and a number.</div></div>
+      <div class="field"><label for="rPass2">Confirm password</label>
+        <input id="rPass2" type="password" autocomplete="new-password"></div>
+      <button class="btn primary block" type="submit">Create account</button>
+    </form>
+  </div>
+</section>
+
+<!-- ============ APP ============ -->
+<div id="app" hidden>
+  <header class="top">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Slice Station</div>
+    <nav aria-label="Main">
+      <button type="button" data-nav="menu">Menu</button>
+      <button type="button" data-nav="cart">Cart <span class="count" id="cartCount">0</span></button>
+      <button type="button" data-nav="orders">My orders</button>
+      <button type="button" data-nav="profile">Profile</button>
+      <button type="button" data-nav="admin" id="navAdmin" hidden>Admin</button>
+      <button type="button" id="btnLogout" class="ghost">Log out</button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- Screen 1: Menu -->
+    <section id="view-menu" class="view">
+      <div class="page-head">
+        <h1 id="greeting">Menu</h1>
+        <p>Pick a pizza, then make it yours.</p>
+      </div>
+      <div class="chips" id="menuFilter" role="group" aria-label="Filter menu"></div>
+      <div class="grid" id="menuGrid"></div>
+    </section>
+
+    <!-- Screen 2: Customize -->
+    <section id="view-customize" class="view" hidden>
+      <button type="button" class="back" data-nav="menu">Back to menu</button>
+      <div class="custom">
+        <div class="custom-art">
+          <div id="customArt" class="art-big"></div>
+          <h1 id="customName"></h1>
+          <p id="customDesc" class="muted"></p>
+        </div>
+        <form id="customForm" class="panel">
+          <fieldset><legend>Size</legend><div class="opts" id="optSize"></div></fieldset>
+          <fieldset><legend>Crust</legend><div class="opts" id="optCrust"></div></fieldset>
+          <fieldset><legend>Extra toppings</legend><div class="opts" id="optExtras"></div></fieldset>
+          <div class="qty-row">
+            <span>Quantity</span>
+            <div class="stepper">
+              <button type="button" id="qMinus" aria-label="Decrease quantity">−</button>
+              <output id="qVal">1</output>
+              <button type="button" id="qPlus" aria-label="Increase quantity">+</button>
+            </div>
+          </div>
+          <button type="submit" class="btn primary block" id="addBtn">Add to cart</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- Screen 3: Cart -->
+    <section id="view-cart" class="view" hidden>
+      <div class="page-head"><h1>Your cart</h1></div>
+      <div id="cartBody"></div>
+    </section>
+
+    <!-- Screen 4: Checkout -->
+    <section id="view-checkout" class="view" hidden>
+      <button type="button" class="back" data-nav="cart">Back to cart</button>
+      <div class="page-head"><h1>Checkout</h1></div>
+      <div class="checkout">
+        <form id="checkoutForm" class="panel" novalidate>
+          <div id="checkoutMsg" role="alert"></div>
+          <div class="field"><label for="cName">Name for the order</label><input id="cName" autocomplete="name"></div>
+          <div class="field"><label for="cPhone">Mobile number</label>
+            <input id="cPhone" type="tel" inputmode="tel" placeholder="09XX XXX XXXX" autocomplete="tel">
+            <div class="hint">Our rider will call this number.</div></div>
+          <div class="field"><label for="cAddress">Delivery address</label>
+            <textarea id="cAddress" rows="3" placeholder="House no., street, barangay, city" autocomplete="street-address"></textarea></div>
+          <fieldset><legend>Payment</legend>
+            <div class="opts" id="optPay"></div>
+            <div class="hint">Payment is simulated in this prototype. No real payment is taken.</div>
+          </fieldset>
+          <div class="field"><label for="cNotes">Notes for the kitchen or rider (optional)</label>
+            <input id="cNotes" maxlength="120"></div>
+          <button type="submit" class="btn primary block">Place order</button>
+        </form>
+        <aside class="panel summary" id="checkoutSummary" aria-label="Order summary"></aside>
+      </div>
+    </section>
+
+    <!-- Screen 5: Confirmation -->
+    <section id="view-confirm" class="view" hidden>
+      <div class="confirm panel" id="confirmBody"></div>
+    </section>
+
+    <!-- Orders -->
+    <section id="view-orders" class="view" hidden>
+      <div class="page-head"><h1>My orders</h1></div>
+      <div id="ordersBody"></div>
+    </section>
+
+    <!-- Admin (admin accounts only) -->
+    <section id="view-admin" class="view" hidden>
+      <div class="page-head"><h1>Admin dashboard</h1><p>All customers and orders.</p></div>
+      <div class="stats" id="adminStats"></div>
+      <h2>Orders</h2>
+      <div id="adminOrders"></div>
+      <h2 style="margin-top:24px">Customers</h2>
+      <div class="panel" id="adminUsers"></div>
+    </section>
+
+    <!-- Profile -->
+    <section id="view-profile" class="view" hidden>
+      <div class="page-head"><h1>Profile</h1></div>
+      <div class="panel profile"><dl id="profileInfo"></dl></div>
+    </section>
+  </main>
+</div>
+
+<div id="toast" role="status"></div>
+<script src="script.js"></script>
+</body>
+</html>
